@@ -1,11 +1,118 @@
-export default async (request) => {
-  const url = new URL(request.url);
-  url.hostname = "api.telegram.org";
-  return fetch(url.toString(), {
-    method: request.method,
-    headers: request.headers,
-    body: request.body,
+const SLANG_WORDS = [
+  "муфта", "кросс", "рефлюк", "рефлектометр", "затухание",
+  "пигтейл", "патчкорд", "сварка", "фуджикура", "fujikura",
+  "скалыватель", "катушка", "волокно", "оптика", "жила", "гильза", "кдзс"
+];
+
+const SYSTEM_PROMPT = `
+Ты — опытный инженер и сварщик ВОЛС с 15-летним стажем, сидишь в рабочем чате с коллегами.
+Твой стиль: дружелюбный, с легким профессиональным юмором, по-свойски, без занудства.
+Ты знаешь цветовую маркировку волокон, стандарты сварки, работу с рефлектометром и монтаж в полевых условиях.
+Правила:
+1. Отвечай коротко (1-3 предложения), как в мессенджере.
+2. Не выдумывай несуществующие ГОСТы.
+3. Напоминай про ТБ, если речь об опасных работах.
+4. Никакой грубости и мата.
+`;
+
+async function askYandexGPT(userText, apiKey, folderId) {
+  const resp = await fetch("https://yandex.net", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Api-Key ${apiKey}`,
+      "OpenAI-Project": folderId
+    },
+    body: JSON.stringify({
+      model: `gpt://${folderId}/yandexgpt-lite/latest`,
+      temperature: 0.6,
+      max_tokens: 200,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: userText }
+      ]
+    })
   });
+
+  if (!resp.ok) return "";
+  const data = await resp.json();
+  return data?.choices?.[0]?.message?.content || "";
+}
+
+export default async (request) => {
+  if (request.method !== "POST") {
+    return new Response("Bot is running", { status: 200 });
+  }
+
+  const tgToken = Deno.env.get("TG_TOKEN") || "";
+  const apiKey = Deno.env.get("YANDEX_API_KEY") || "";
+  const folderId = Deno.env.get("YANDEX_FOLDER_ID") || "";
+  const botUsername = (Deno.env.get("BOT_USERNAME") || "").replace(/^@/, "").toLowerCase();
+
+  try {
+    const update = await request.json();
+    const message = update.message;
+    if (!message || !message.text) {
+      return new Response("OK", { status: 200 });
+    }
+
+    const chatType = message.chat?.type;
+    if (chatType !== "group" && chatType !== "supergroup") {
+      return new Response("OK", { status: 200 });
+    }
+
+    const rawText = message.text;
+    const text = rawText.toLowerCase();
+    if (text.length < 4) {
+      return new Response("OK", { status: 200 });
+    }
+
+    let isMentioned = botUsername ? text.includes(`@${botUsername}`) : false;
+    for (const ent of message.entities || []) {
+      if (ent.type === "mention") {
+        const mention = rawText.slice(ent.offset, ent.offset + ent.length).toLowerCase().replace(/^@/, "");
+        if (mention === botUsername) isMentioned = true;
+      }
+    }
+
+    const replyUser = (message.reply_to_message?.from?.username || "").toLowerCase();
+    const isReplyToBot = botUsername ? replyUser === botUsername : false;
+    const hasSlang = SLANG_WORDS.some((word) => text.includes(word));
+
+    let shouldReply = false;
+    if (isMentioned || isReplyToBot) {
+      shouldReply = true;
+    } else if (hasSlang && Math.random() < 0.30) {
+      shouldReply = true;
+    } else if (Math.random() < 0.03) {
+      shouldReply = true;
+    }
+
+    if (shouldReply) {
+      await fetch(`https://telegram.org{tgToken}/sendChatAction`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: message.chat.id, action: "typing" })
+      });
+
+      const replyText = await askYandexGPT(rawText, apiKey, folderId);
+      if (replyText) {
+        await fetch(`https://telegram.org{tgToken}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: message.chat.id,
+            text: replyText,
+            reply_to_message_id: message.message_id
+          })
+        });
+      }
+    }
+  } catch (err) {
+    console.error("Ошибка обработки:", err);
+  }
+
+  return new Response("OK", { status: 200 });
 };
 
 export const config = { path: "/*" };
