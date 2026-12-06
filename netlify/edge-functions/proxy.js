@@ -20,8 +20,7 @@ async function askYandexGPT(userText, apiKey, folderId) {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Authorization": `Api-Key ${apiKey}`,
-      "OpenAI-Project": folderId
+      "Authorization": `Api-Key ${apiKey}`
     },
     body: JSON.stringify({
       model: `gpt://${folderId}/yandexgpt-lite/latest`,
@@ -33,6 +32,7 @@ async function askYandexGPT(userText, apiKey, folderId) {
       ]
     })
   });
+
 
   if (!resp.ok) {
     console.error("YandexGPT error:", resp.status, await resp.text());
