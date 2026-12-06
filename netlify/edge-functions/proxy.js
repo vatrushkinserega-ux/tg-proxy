@@ -15,7 +15,7 @@ const SYSTEM_PROMPT = `
 4. Никакой грубости и мата.
 `;
 
-  const yandexUrl = "https://api.cloud." + "yandex.net/v1/chat/completions";
+  const yandexUrl = "https://ai.api.cloud." + "yandex.net/v1/chat/completions";
   const resp = await fetch(yandexUrl, {
 
     method: "POST",
