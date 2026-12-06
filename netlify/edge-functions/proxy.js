@@ -54,6 +54,8 @@ export default async (request) => {
 
   try {
     const update = await request.json();
+    console.error("Входящий пакет от TG:", JSON.stringify(update));
+
     const message = update.message;
     if (!message || !message.text) {
       return new Response("OK", { status: 200 });
@@ -94,15 +96,18 @@ export default async (request) => {
     if (shouldReply) {
       const baseUrl = "https://telegram.org" + tgToken;
 
-      await fetch(baseUrl + "/sendChatAction", {
+      const actResp = await fetch(baseUrl + "/sendChatAction", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chat_id: message.chat.id, action: "typing" })
       });
+      if (!actResp.ok) {
+        console.error("TG sendChatAction error:", actResp.status, await actResp.text());
+      }
 
       const replyText = await askYandexGPT(rawText, apiKey, folderId);
       if (replyText) {
-        await fetch(baseUrl + "/sendMessage", {
+        const msgResp = await fetch(baseUrl + "/sendMessage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -111,6 +116,9 @@ export default async (request) => {
             reply_to_message_id: message.message_id
           })
         });
+        if (!msgResp.ok) {
+          console.error("TG sendMessage error:", msgResp.status, await msgResp.text());
+        }
       }
     }
   } catch (err) {
