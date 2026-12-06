@@ -1,18 +1,15 @@
-// Имена и обращения, на которые бот отвечает всегда (без @)
 const BOT_NAMES = [
-  "бригадир", "бригадирыч", "мастер", "старший", "инженер", "бугор"
+  "бригадир", "бригадирыч", "мастер", "старший", "инженер"
 ];
-
-
 
 const SLANG_WORDS = [
   "муфта", "кросс", "рефлюк", "рефлектометр", "затухание",
   "пигтейл", "патчкорд", "сварка", "фуджикура", "fujikura",
-  "скалыватель", "катушка", "волокно", "оптика", "жила", "гильза", "кдзс", "кабель", "деньги", "переработки"
+  "скалыватель", "катушка", "волокно", "оптика", "жила", "гильза", "кдзс", "кабель", "деньги"
 ];
 
 const SYSTEM_PROMPT = `
-Ты — опытный инженер и сварщик ВОЛС с 15-летним стажем, сидишь в рабочем чате с коллегами.
+Ты — опытный инженер и сварщик ВОЛС с 15-летним стажем по прозвищу Бригадир, сидишь в рабочем чате с коллегами.
 Твой стиль: дружелюбный, с легким профессиональным юмором, по-свойски, без занудства.
 Ты знаешь цветовую маркировку волокон, стандарты сварки, работу с рефлектометром и монтаж в полевых условиях.
 Правила:
@@ -30,7 +27,8 @@ async function askYandexGPT(userText, apiKey, folderId) {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Authorization": "Api-Key " + apiKey
+      "Authorization": "Api-Key " + apiKey,
+      "OpenAI-Project": folderId
     },
     body: JSON.stringify({
       model: "gpt://" + folderId + "/yandexgpt-lite/latest",
@@ -63,8 +61,6 @@ export default async (request) => {
 
   try {
     const update = await request.json();
-    console.error("Входящий пакет от TG:", JSON.stringify(update));
-
     const message = update.message;
     if (!message || !message.text) {
       return new Response("OK", { status: 200 });
@@ -89,12 +85,13 @@ export default async (request) => {
       }
     }
 
+    const isCalledByName = BOT_NAMES.some((name) => text.includes(name));
     const replyUser = (message.reply_to_message?.from?.username || "").toLowerCase();
     const isReplyToBot = botUsername ? replyUser === botUsername : false;
     const hasSlang = SLANG_WORDS.some((word) => text.includes(word));
 
     let shouldReply = false;
-    if (isMentioned || isReplyToBot) {
+    if (isMentioned || isCalledByName || isReplyToBot) {
       shouldReply = true;
     } else if (hasSlang && Math.random() < 0.30) {
       shouldReply = true;
@@ -106,31 +103,26 @@ export default async (request) => {
       const tgHost = ["api", "telegram", "org"].join(".");
       const baseUrl = "https://" + tgHost + "/bot" + tgToken;
 
-
-      const actResp = await fetch(baseUrl + "/sendChatAction", {
+      await fetch(baseUrl + "/sendChatAction", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chat_id: message.chat.id, action: "typing" })
       });
-      if (!actResp.ok) {
-        console.error("TG sendChatAction error:", actResp.status, await actResp.text());
+
+      let replyText = await askYandexGPT(rawText, apiKey, folderId);
+      if (!replyText) {
+        replyText = "Связь на линии чуть шумит, перефразируй вопрос, коллега!";
       }
 
-      const replyText = await askYandexGPT(rawText, apiKey, folderId);
-      if (replyText) {
-        const msgResp = await fetch(baseUrl + "/sendMessage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: message.chat.id,
-            text: replyText,
-            reply_to_message_id: message.message_id
-          })
-        });
-        if (!msgResp.ok) {
-          console.error("TG sendMessage error:", msgResp.status, await msgResp.text());
-        }
-      }
+      await fetch(baseUrl + "/sendMessage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: message.chat.id,
+          text: replyText,
+          reply_to_message_id: message.message_id
+        })
+      });
     }
   } catch (err) {
     console.error("Ошибка обработки:", err);
