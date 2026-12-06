@@ -51,7 +51,7 @@ export default async (request) => {
 
   const tgToken = (Netlify.env.get("TG_TOKEN") || "").trim();
   const apiKey = (Netlify.env.get("YANDEX_API_KEY") || "").trim();
-  const folderId = (Netlify.env.get("YANDEX_FOLDER_ID") || "").trim();
+  const folderId = "b1gd6e9q65o1bnql24oi";
   const botUsername = (Netlify.env.get("BOT_USERNAME") || "").trim().replace(/^@/, "").toLowerCase();
 
   try {
