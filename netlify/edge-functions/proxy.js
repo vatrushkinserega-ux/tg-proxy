@@ -159,7 +159,7 @@ export default async (request) => {
       const hasBdayWord = ["др", "рожден", "запиши", "запомни"].some((w) => text.includes(w));
       const dateMatch = text.match(/(\d{1,2})[./-](\d{1,2})/);
 
-      // 1. Добавление или обновление ДР (своего или другого участника через @username / имя)
+      // 1. Добавление или обновление ДР (своего или другого участника)
       if (hasBdayWord && dateMatch && !text.includes("удали")) {
         const dd = dateMatch[1].padStart(2, "0");
         const mm = dateMatch[2].padStart(2, "0");
@@ -167,19 +167,48 @@ export default async (request) => {
 
         let targetName = message.from.first_name || "Коллега";
         let targetTag = message.from.username ? `@${message.from.username}` : targetName;
+        let foundOther = false;
 
-        const allMentions = [...rawText.matchAll(/@([a-zA-Z0-9_]{3,})/g)]
-          .map((m) => m[1])
-          .filter((u) => u.toLowerCase() !== botUsername);
+        // А) Проверяем entities Telegram (text_mention — когда у человека нет @username, и @ с пробелом или без)
+        for (const ent of message.entities || []) {
+          if (ent.type === "text_mention" && ent.user && !ent.user.is_bot) {
+            targetName = ent.user.first_name || "Коллега";
+            targetTag = targetName;
+            foundOther = true;
+            break;
+          }
+          if (ent.type === "mention") {
+            const mentionRaw = rawText.slice(ent.offset, ent.offset + ent.length).replace(/^@/, "").trim();
+            if (mentionRaw.toLowerCase() !== botUsername) {
+              targetTag = `@${mentionRaw}`;
+              targetName = targetTag;
+              foundOther = true;
+              break;
+            }
+          }
+        }
 
-        if (allMentions.length > 0) {
-          targetTag = `@${allMentions[0]}`;
-          targetName = targetTag;
-        } else {
-          const nameMatch = rawText.match(/(?:др|рождения)\s+([А-ЯЁA-Z][а-яёa-zA-Z0-9_-]{1,20})\s+\d{1,2}[./-]\d{1,2}/i);
-          if (nameMatch && !["мой", "мое", "моё", "сегодня", "завтра"].includes(nameMatch[1].toLowerCase())) {
+        // Б) Проверяем @ с необязательным пробелом в тексте ("@ivanov" или "@ ivanov" или "@Иван")
+        if (!foundOther) {
+          const atMatches = [...rawText.matchAll(/@\s*([^\s,.;:!?\d][^\s,.;:!?]*)/g)];
+          for (const m of atMatches) {
+            const candidate = m[1].trim();
+            if (candidate.toLowerCase() !== botUsername) {
+              targetTag = `@${candidate}`;
+              targetName = targetTag;
+              foundOther = true;
+              break;
+            }
+          }
+        }
+
+        // В) Если @ нет, проверяем просто имя после "др" ("Бугор, др Алексей 20.08")
+        if (!foundOther) {
+          const nameMatch = rawText.match(/(?:др|рождения)\s+([А-ЯЁA-Zа-яёa-z0-9_-]{2,25})\s+\d{1,2}[./-]\d{1,2}/i);
+          if (nameMatch && !["мой", "мое", "моё", "сегодня", "завтра", "у", "для"].includes(nameMatch[1].toLowerCase())) {
             targetName = nameMatch[1];
-            targetTag = nameMatch[1];
+            targetTag = targetName;
+            foundOther = true;
           }
         }
 
@@ -241,8 +270,8 @@ export default async (request) => {
 
       // 2. Удаление записи из журнала: "Бугор, удали др @username"
       if (text.includes("удали") && text.includes("др")) {
-        const targetMatch = rawText.match(/@([a-zA-Z0-9_]{3,})/) || rawText.match(/др\s+([А-ЯЁA-Z][а-яёa-zA-Z0-9_-]{1,20})/i);
-        const target = targetMatch ? (targetMatch[0].startsWith("@") ? targetMatch[0] : targetMatch[1]) : "";
+        const targetMatch = rawText.match(/@\s*([^\s,.;:!?\d][^\s,.;:!?]*)/) || rawText.match(/др\s+([А-ЯЁA-Zа-яёa-z0-9_-]{2,25})/i);
+        const target = targetMatch ? targetMatch[1].trim() : "";
 
         if (target) {
           const chatResp = await fetch(baseUrl + "/getChat?chat_id=" + message.chat.id);
