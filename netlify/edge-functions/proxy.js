@@ -92,7 +92,9 @@ export default async (request) => {
     }
 
     if (shouldReply) {
-      await fetch(`https://telegram.org{tgToken}/sendChatAction`, {
+      const baseUrl = "https://telegram.org" + tgToken;
+
+      await fetch(baseUrl + "/sendChatAction", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chat_id: message.chat.id, action: "typing" })
@@ -100,7 +102,7 @@ export default async (request) => {
 
       const replyText = await askYandexGPT(rawText, apiKey, folderId);
       if (replyText) {
-        await fetch(`https://telegram.org{tgToken}/sendMessage`, {
+        await fetch(baseUrl + "/sendMessage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
