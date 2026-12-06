@@ -1,5 +1,3 @@
-import { getStore } from "npm:@netlify/blobs";
-
 const BOT_NAMES = [
   "бригадир", "бригадирыч", "мастер", "старший", "инженер", "бугор"
 ];
@@ -156,9 +154,8 @@ export default async (request) => {
     const tgHost = ["api", "telegram", "org"].join(".");
     const baseUrl = "https://" + tgHost + "/bot" + tgToken;
 
-    // --- БЛОК ЗАПИСИ И ПРОСМОТРА ДНЕЙ РОЖДЕНИЯ ---
+    // --- БЛОК ЖУРНАЛА ДР ЧЕРЕЗ ЗАКРЕПЛЁННОЕ СООБЩЕНИЕ ЧАТА ---
     if (isMentioned || isCalledByName) {
-      // 1. Ловим любую дату ДД.ММ рядом со словами др / рожден / запиши / запомни
       const hasBdayWord = ["др", "рожден", "запиши", "запомни"].some((w) => text.includes(w));
       const dateMatch = text.match(/(\d{1,2})[./-](\d{1,2})/);
 
@@ -167,52 +164,77 @@ export default async (request) => {
         const mm = dateMatch[2].padStart(2, "0");
         const dateKey = `${dd}.${mm}`;
 
-        const userId = String(message.from.id);
         const firstName = message.from.first_name || "Коллега";
-        const username = message.from.username ? `@${message.from.username}` : firstName;
+        const tag = message.from.username ? `@${message.from.username}` : firstName;
+        const newLine = `• ${dateKey} — ${firstName} (${tag})`;
 
-        let replyMsg = "";
-        try {
-          const store = getStore("brigade-birthdays");
-          const bdays = (await store.get("list", { type: "json" })) || {};
-          bdays[userId] = { date: dateKey, name: firstName, tag: username };
-          await store.setJSON("list", bdays);
-          replyMsg = `Записал в журнал бригады: ${firstName} (${username}) — ${dateKey}. Обязательно поздравим!`;
-        } catch (dbErr) {
-          replyMsg = "Ошибка записи в журнал Netlify Blobs: " + dbErr.message;
+        const chatResp = await fetch(baseUrl + "/getChat?chat_id=" + message.chat.id);
+        const chatData = await chatResp.json();
+        const pinned = chatData.result?.pinned_message;
+
+        if (pinned && pinned.text && pinned.text.startsWith("📅 Журнал ДР бригады:")) {
+          const lines = pinned.text.split("\n").filter((l) => !l.includes(`(${tag})`));
+          lines.push(newLine);
+          const updatedText = lines.join("\n");
+
+          await fetch(baseUrl + "/editMessageText", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: message.chat.id,
+              message_id: pinned.message_id,
+              text: updatedText
+            })
+          });
+
+          await fetch(baseUrl + "/sendMessage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: message.chat.id,
+              text: `Обновил запись в закреплённом журнале: ${firstName} (${tag}) — ${dateKey}!`,
+              reply_to_message_id: message.message_id
+            })
+          });
+        } else {
+          const journalText = "📅 Журнал ДР бригады:\n" + newLine;
+          const sendResp = await fetch(baseUrl + "/sendMessage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: message.chat.id,
+              text: journalText
+            })
+          });
+          const sentData = await sendResp.json();
+          if (sentData.result?.message_id) {
+            await fetch(baseUrl + "/pinChatMessage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                chat_id: message.chat.id,
+                message_id: sentData.result.message_id,
+                disable_notification: true
+              })
+            });
+          }
         }
-
-        await fetch(baseUrl + "/sendMessage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: message.chat.id,
-            text: replyMsg,
-            reply_to_message_id: message.message_id
-          })
-        });
         return new Response("OK", { status: 200 });
       }
 
-      // 2. Просмотр списка ДР на любую естественную формулировку
       const asksBirthdays = [
         "список др", "дни рождения", "дней рождения", "какие даты",
         "у кого др", "журнал", "кого записал", "даты рождения"
       ].some((phrase) => text.includes(phrase));
 
       if (asksBirthdays) {
-        let listText = "";
-        try {
-          const store = getStore("brigade-birthdays");
-          const bdays = (await store.get("list", { type: "json" })) || {};
-          const entries = Object.values(bdays);
+        const chatResp = await fetch(baseUrl + "/getChat?chat_id=" + message.chat.id);
+        const chatData = await chatResp.json();
+        const pinned = chatData.result?.pinned_message;
 
-          listText = entries.length > 0
-            ? "Журнал дней рождения бригады:\n" + entries.map((e) => `• ${e.date} — ${e.name} (${e.tag})`).join("\n")
-            : "В журнале пока пусто. Чтобы записаться, напишите: «Бугор, запиши др ДД.ММ»";
-        } catch (dbErr) {
-          listText = "Ошибка чтения журнала Netlify Blobs: " + dbErr.message;
-        }
+        const listText = (pinned && pinned.text && pinned.text.startsWith("📅 Журнал ДР бригады:"))
+          ? pinned.text
+          : "В закреплённом журнале пока пусто. Чтобы записаться, напишите: «Бугор, др 15.04»";
 
         await fetch(baseUrl + "/sendMessage", {
           method: "POST",
@@ -226,7 +248,7 @@ export default async (request) => {
         return new Response("OK", { status: 200 });
       }
     }
-    // ---------------------------------------------
+    // ---------------------------------------------------------
 
     const hasSlang = SLANG_WORDS.some((word) => text.includes(word));
     let shouldReply = false;
@@ -246,34 +268,39 @@ export default async (request) => {
       });
 
       let extraContext = "";
-if (text.includes("погод") || text.includes("прогноз") || text.includes("мороз") || text.includes("дожд") || text.includes("снег")) {
-extraContext += await getLiveWeather() + "\n\n";
-}
-const needsSearch = ["новост", "пробк", "дтп", "перекрыт", "трасс", "мкад", "ленинградк", "курс", "что нового", "произошло"].some((w) => text.includes(w));
-if (needsSearch) {
-const cleanQuery = rawText.replace(/@\S+/g, "").replace(/^(бугор|бригадир|бригадирыч|мастер|старший|инженер)[,\s]*/i, "").trim();
-const searchRes = await searchYandexWeb(cleanQuery + " Москва область сегодня", searchKey, folderId);
-if (searchRes) {
-extraContext += searchRes + "\n";
-}
-}
-let replyText = await askYandexGPT(rawText, extraContext, apiKey, folderId);
-if (!replyText) {
-replyText = "Связь на линии чуть шумит, перефразируй вопрос, коллега!";
-}
-await fetch(baseUrl + "/sendMessage", {
-method: "POST",
-headers: { "Content-Type": "application/json" },
-body: JSON.stringify({
-chat_id: message.chat.id,
-text: replyText,
-reply_to_message_id: message.message_id
-})
-});
-}
-} catch (err) {
-console.error("Ошибка обработки:", err);
-}
-return new Response("OK", { status: 200 });
+      if (text.includes("погод") || text.includes("прогноз") || text.includes("мороз") || text.includes("дожд") || text.includes("снег")) {
+        extraContext += await getLiveWeather() + "\n\n";
+      }
+
+      const needsSearch = ["новост", "пробк", "дтп", "перекрыт", "трасс", "мкад", "ленинградк", "курс", "что нового", "произошло"].some((w) => text.includes(w));
+      if (needsSearch) {
+        const cleanQuery = rawText.replace(/@\S+/g, "").replace(/^(бугор|бригадир|бригадирыч|мастер|старший|инженер)[,\s]*/i, "").trim();
+        const searchRes = await searchYandexWeb(cleanQuery + " Москва область сегодня", searchKey, folderId);
+        if (searchRes) {
+          extraContext += searchRes + "\n";
+        }
+      }
+
+      let replyText = await askYandexGPT(rawText, extraContext, apiKey, folderId);
+      if (!replyText) {
+        replyText = "Связь на линии чуть шумит, перефразируй вопрос, коллега!";
+      }
+
+      await fetch(baseUrl + "/sendMessage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: message.chat.id,
+          text: replyText,
+          reply_to_message_id: message.message_id
+        })
+      });
+    }
+  } catch (err) {
+    console.error("Ошибка обработки:", err);
+  }
+
+  return new Response("OK", { status: 200 });
 };
+
 export const config = { path: "/*" };
