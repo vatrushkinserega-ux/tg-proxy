@@ -156,10 +156,40 @@ export default async (request) => {
 
     // --- БЛОК ЖУРНАЛА ДР ЧЕРЕЗ ЗАКРЕПЛЁННОЕ СООБЩЕНИЕ ЧАТА ---
     if (isMentioned || isCalledByName) {
-      const hasBdayWord = ["др", "рожден", "запиши", "запомни"].some((w) => text.includes(w));
+      const hasBdayWord = ["др", "рожден", "запиши", "запомни", "добавь"].some((w) => text.includes(w));
       const dateMatch = text.match(/(\d{1,2})[./-](\d{1,2})/);
 
-      // 1. Добавление или обновление ДР (своего или другого участника)
+      // 0. Полная очистка журнала: "Бугор, сотри все др" / "очисти журнал"
+      const wantsClearAll = ["сотри", "очисти", "удали все"].some((w) => text.includes(w)) && ["др", "журнал", "даты"].some((w) => text.includes(w));
+      if (wantsClearAll) {
+        const chatResp = await fetch(baseUrl + "/getChat?chat_id=" + message.chat.id);
+        const chatData = await chatResp.json();
+        const pinned = chatData.result?.pinned_message;
+
+        if (pinned && pinned.text && pinned.text.startsWith("📅 Журнал ДР бригады:")) {
+          await fetch(baseUrl + "/editMessageText", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: message.chat.id,
+              message_id: pinned.message_id,
+              text: "📅 Журнал ДР бригады:\n(пока пусто)"
+            })
+          });
+        }
+        await fetch(baseUrl + "/sendMessage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: message.chat.id,
+            text: "Журнал дней рождения полностью очищен.",
+            reply_to_message_id: message.message_id
+          })
+        });
+        return new Response("OK", { status: 200 });
+      }
+
+      // 1. Добавление или обновление ДР (своего или другого участника через @username / text_mention / имя)
       if (hasBdayWord && dateMatch && !text.includes("удали")) {
         const dd = dateMatch[1].padStart(2, "0");
         const mm = dateMatch[2].padStart(2, "0");
@@ -167,48 +197,49 @@ export default async (request) => {
 
         let targetName = message.from.first_name || "Коллега";
         let targetTag = message.from.username ? `@${message.from.username}` : targetName;
-        let foundOther = false;
+        let isOtherPerson = false;
 
-        // А) Проверяем entities Telegram (text_mention — когда у человека нет @username, и @ с пробелом или без)
+        // Проверяем встроенные сущности Telegram (упоминания пользователей из списка)
         for (const ent of message.entities || []) {
-          if (ent.type === "text_mention" && ent.user && !ent.user.is_bot) {
+          if (ent.type === "text_mention" && ent.user) {
             targetName = ent.user.first_name || "Коллега";
-            targetTag = targetName;
-            foundOther = true;
+            targetTag = ent.user.username ? `@${ent.user.username}` : targetName;
+            isOtherPerson = true;
             break;
           }
           if (ent.type === "mention") {
-            const mentionRaw = rawText.slice(ent.offset, ent.offset + ent.length).replace(/^@/, "").trim();
-            if (mentionRaw.toLowerCase() !== botUsername) {
-              targetTag = `@${mentionRaw}`;
-              targetName = targetTag;
-              foundOther = true;
+            const mStr = rawText.slice(ent.offset, ent.offset + ent.length);
+            if (mStr.replace(/^@/, "").toLowerCase() !== botUsername) {
+              targetTag = mStr;
+              targetName = mStr;
+              isOtherPerson = true;
               break;
             }
           }
         }
 
-        // Б) Проверяем @ с необязательным пробелом в тексте ("@ivanov" или "@ ivanov" или "@Иван")
-        if (!foundOther) {
-          const atMatches = [...rawText.matchAll(/@\s*([^\s,.;:!?\d][^\s,.;:!?]*)/g)];
-          for (const m of atMatches) {
-            const candidate = m[1].trim();
-            if (candidate.toLowerCase() !== botUsername) {
-              targetTag = `@${candidate}`;
-              targetName = targetTag;
-              foundOther = true;
-              break;
-            }
+        // Проверяем @ с пробелом или без в тексте: "др @ ivanov 12.12" или "др @ivanov 12.12"
+        if (!isOtherPerson) {
+          const atMatches = [...rawText.matchAll(/@\s*([a-zA-Z0-9_]{3,})/g)]
+            .map((m) => m[1])
+            .filter((u) => u.toLowerCase() !== botUsername);
+          if (atMatches.length > 0) {
+            targetTag = `@${atMatches[0]}`;
+            targetName = targetTag;
+            isOtherPerson = true;
           }
         }
 
-        // В) Если @ нет, проверяем просто имя после "др" ("Бугор, др Алексей 20.08")
-        if (!foundOther) {
-          const nameMatch = rawText.match(/(?:др|рождения)\s+([А-ЯЁA-Zа-яёa-z0-9_-]{2,25})\s+\d{1,2}[./-]\d{1,2}/i);
-          if (nameMatch && !["мой", "мое", "моё", "сегодня", "завтра", "у", "для"].includes(nameMatch[1].toLowerCase())) {
-            targetName = nameMatch[1];
-            targetTag = targetName;
-            foundOther = true;
+        // Проверяем просто имя между ключевым словом и датой: "добавь др Алексея 12.12" или "др Иван Петров 12.12"
+        if (!isOtherPerson) {
+          const afterKeyword = rawText.replace(/^.*?(?:др|рождения)\s+/i, "");
+          const beforeDate = afterKeyword.split(/\d{1,2}[./-]\d{1,2}/)[0].trim();
+          const cleanedName = beforeDate.replace(/[,.:;!?-]+$/g, "").trim();
+          const stopWords = ["мой", "мое", "моё", "свой", "сегодня", "завтра", "на", "в", "у", "меня"];
+          if (cleanedName.length >= 2 && cleanedName.length <= 35 && !stopWords.includes(cleanedName.toLowerCase())) {
+            targetName = cleanedName;
+            targetTag = cleanedName;
+            isOtherPerson = true;
           }
         }
 
@@ -219,7 +250,9 @@ export default async (request) => {
         const pinned = chatData.result?.pinned_message;
 
         if (pinned && pinned.text && pinned.text.startsWith("📅 Журнал ДР бригады:")) {
-          const lines = pinned.text.split("\n").filter((l) => !l.includes(targetTag));
+          const lines = pinned.text
+            .split("\n")
+            .filter((l) => l !== "(пока пусто)" && !l.toLowerCase().includes(targetTag.toLowerCase()));
           lines.push(newLine);
           const updatedText = lines.join("\n");
 
@@ -238,7 +271,7 @@ export default async (request) => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               chat_id: message.chat.id,
-              text: `Записал в закреплённый журнал: ${targetTag} — ${dateKey}!`,
+              text: `Записал в закреплённый журнал: ${targetName === targetTag ? targetTag : `${targetName} (${targetTag})`} — ${dateKey}!`,
               reply_to_message_id: message.message_id
             })
           });
@@ -268,10 +301,10 @@ export default async (request) => {
         return new Response("OK", { status: 200 });
       }
 
-      // 2. Удаление записи из журнала: "Бугор, удали др @username"
+      // 2. Удаление одной записи из журнала: "Бугор, удали др @username" или "Бугор, удали др Алексея"
       if (text.includes("удали") && text.includes("др")) {
-        const targetMatch = rawText.match(/@\s*([^\s,.;:!?\d][^\s,.;:!?]*)/) || rawText.match(/др\s+([А-ЯЁA-Zа-яёa-z0-9_-]{2,25})/i);
-        const target = targetMatch ? targetMatch[1].trim() : "";
+        const afterKeyword = rawText.replace(/^.*?др\s+/i, "").replace(/[,.:;!?-]+$/g, "").trim();
+        const target = afterKeyword.replace(/^@\s+/, "@");
 
         if (target) {
           const chatResp = await fetch(baseUrl + "/getChat?chat_id=" + message.chat.id);
@@ -280,6 +313,7 @@ export default async (request) => {
 
           if (pinned && pinned.text && pinned.text.startsWith("📅 Журнал ДР бригады:")) {
             const lines = pinned.text.split("\n").filter((l) => !l.toLowerCase().includes(target.toLowerCase()));
+            if (lines.length === 1) lines.push("(пока пусто)");
             await fetch(baseUrl + "/editMessageText", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
