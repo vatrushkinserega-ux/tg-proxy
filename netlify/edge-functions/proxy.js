@@ -94,7 +94,7 @@ export default async (request) => {
     }
 
     if (shouldReply) {
-      const baseUrl = "https://telegram.org" + tgToken;
+      const baseUrl = "https://api.telegram.org/bot" + tgToken;
 
       const actResp = await fetch(baseUrl + "/sendChatAction", {
         method: "POST",
