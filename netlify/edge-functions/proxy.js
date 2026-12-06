@@ -1,4 +1,5 @@
-import { getStore } from "@netlify/blobs";
+import { getStore } from "npm:@netlify/blobs";
+
 
 const BOT_NAMES = [
   "бригадир", "бригадирыч", "мастер", "старший", "инженер", "бугор"
@@ -186,15 +187,25 @@ export default async (request) => {
         return new Response("OK", { status: 200 });
       }
 
-      // 2. Просмотр списка ДР: "Бугор, список др"
-      if (text.includes("список др") || text.includes("дни рождения")) {
-        const store = getStore("brigade-birthdays");
-        const bdays = (await store.get("list", { type: "json" })) || {};
-        const entries = Object.values(bdays);
+           // 2. Просмотр списка ДР на любую естественную формулировку
+      const asksBirthdays = [
+        "список др", "дни рождения", "дней рождения", "какие даты",
+        "у кого др", "журнал", "кого записал", "даты рождения"
+      ].some((phrase) => text.includes(phrase));
 
-        const listText = entries.length > 0
-          ? "Журнал дней рождения бригады:\n" + entries.map((e) => `• ${e.date} — ${e.name} (${e.tag})`).join("\n")
-          : "В журнале пока пусто. Чтобы записаться, напишите: «Бугор, запиши мой др ДД.ММ»";
+      if (asksBirthdays) {
+        let listText = "";
+        try {
+          const store = getStore("brigade-birthdays");
+          const bdays = (await store.get("list", { type: "json" })) || {};
+          const entries = Object.values(bdays);
+
+          listText = entries.length > 0
+            ? "Журнал дней рождения бригады:\n" + entries.map((e) => `• ${e.date} — ${e.name} (${e.tag})`).join("\n")
+            : "В журнале пока пусто. Чтобы записаться, напишите: «Бугор, запиши мой др ДД.ММ»";
+        } catch (dbErr) {
+          listText = "Ошибка доступа к журналу Netlify Blobs: " + dbErr.message;
+        }
 
         await fetch(baseUrl + "/sendMessage", {
           method: "POST",
@@ -207,7 +218,7 @@ export default async (request) => {
         });
         return new Response("OK", { status: 200 });
       }
-    }
+
     // ---------------------------------------------
 
     const hasSlang = SLANG_WORDS.some((word) => text.includes(word));
