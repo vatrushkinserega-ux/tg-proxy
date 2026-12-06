@@ -1,3 +1,5 @@
+import { getStore } from "@netlify/blobs";
+
 const BOT_NAMES = [
   "бригадир", "бригадирыч", "мастер", "старший", "инженер", "бугор"
 ];
@@ -30,7 +32,6 @@ const SYSTEM_PROMPT = `
 Всегда напоминай сверяться с паспортом на конкретный барабан завода-изготовителя!
 `;
 
-// Живой прогноз погоды (Химки / Москва)
 async function getLiveWeather() {
   try {
     const weatherHost = ["api", "open-meteo", "com"].join(".");
@@ -48,7 +49,6 @@ async function getLiveWeather() {
   }
 }
 
-// Живой поиск новостей и дорожной обстановки через Yandex Search API
 async function searchYandexWeb(queryText, searchKey, folderId) {
   if (!searchKey) return "";
   try {
@@ -73,11 +73,7 @@ async function searchYandexWeb(queryText, searchKey, folderId) {
       })
     });
 
-    if (!resp.ok) {
-      console.error("Search API error:", resp.status, await resp.text());
-      return "";
-    }
-
+    if (!resp.ok) return "";
     const data = await resp.json();
     const xmlStr = atob(data.rawData || "");
     const passages = [...xmlStr.matchAll(/<passage>(.*?)<\/passage>/gs)]
@@ -87,7 +83,6 @@ async function searchYandexWeb(queryText, searchKey, folderId) {
     if (passages.length === 0) return "";
     return "СВЕЖИЕ РЕЗУЛЬТАТЫ ПОИСКА В ЯНДЕКСЕ:\n- " + passages.join("\n- ");
   } catch (e) {
-    console.error("Search exception:", e);
     return "";
   }
 }
@@ -118,10 +113,7 @@ async function askYandexGPT(userText, extraContext, apiKey, folderId) {
     })
   });
 
-  if (!resp.ok) {
-    console.error("YandexGPT error:", resp.status, await resp.text());
-    return "";
-  }
+  if (!resp.ok) return "";
   const data = await resp.json();
   return data?.choices?.[0]?.message?.content || "";
 }
@@ -160,8 +152,65 @@ export default async (request) => {
     const isCalledByName = BOT_NAMES.some((name) => text.includes(name));
     const replyUser = (message.reply_to_message?.from?.username || "").toLowerCase();
     const isReplyToBot = botUsername ? replyUser === botUsername : false;
-    const hasSlang = SLANG_WORDS.some((word) => text.includes(word));
 
+    const tgHost = ["api", "telegram", "org"].join(".");
+    const baseUrl = "https://" + tgHost + "/bot" + tgToken;
+
+    // --- БЛОК ЗАПИСИ И ПРОСМОТРА ДНЕЙ РОЖДЕНИЯ ---
+    if (isMentioned || isCalledByName) {
+      // 1. Запись ДР: "Бугор, запиши мой др 15.04"
+      const bdayMatch = text.match(/(?:мой\s+др|запиши\s+др|день\s+рождения)[^\d]*(\d{1,2})[./-](\d{1,2})/);
+      if (bdayMatch) {
+        const dd = bdayMatch[1].padStart(2, "0");
+        const mm = bdayMatch[2].padStart(2, "0");
+        const dateKey = `${dd}.${mm}`;
+
+        const userId = String(message.from.id);
+        const firstName = message.from.first_name || "Коллега";
+        const username = message.from.username ? `@${message.from.username}` : firstName;
+
+        const store = getStore("brigade-birthdays");
+        const bdays = (await store.get("list", { type: "json" })) || {};
+        bdays[userId] = { date: dateKey, name: firstName, tag: username };
+        await store.setJSON("list", bdays);
+
+        await fetch(baseUrl + "/sendMessage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: message.chat.id,
+            text: `Записал в журнал бригады: ${firstName} (${username}) — ${dateKey}. Обязательно поздравим!`,
+            reply_to_message_id: message.message_id
+          })
+        });
+        return new Response("OK", { status: 200 });
+      }
+
+      // 2. Просмотр списка ДР: "Бугор, список др"
+      if (text.includes("список др") || text.includes("дни рождения")) {
+        const store = getStore("brigade-birthdays");
+        const bdays = (await store.get("list", { type: "json" })) || {};
+        const entries = Object.values(bdays);
+
+        const listText = entries.length > 0
+          ? "Журнал дней рождения бригады:\n" + entries.map((e) => `• ${e.date} — ${e.name} (${e.tag})`).join("\n")
+          : "В журнале пока пусто. Чтобы записаться, напишите: «Бугор, запиши мой др ДД.ММ»";
+
+        await fetch(baseUrl + "/sendMessage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: message.chat.id,
+            text: listText,
+            reply_to_message_id: message.message_id
+          })
+        });
+        return new Response("OK", { status: 200 });
+      }
+    }
+    // ---------------------------------------------
+
+    const hasSlang = SLANG_WORDS.some((word) => text.includes(word));
     let shouldReply = false;
     if (isMentioned || isCalledByName || isReplyToBot) {
       shouldReply = true;
@@ -172,9 +221,6 @@ export default async (request) => {
     }
 
     if (shouldReply) {
-      const tgHost = ["api", "telegram", "org"].join(".");
-      const baseUrl = "https://" + tgHost + "/bot" + tgToken;
-
       await fetch(baseUrl + "/sendChatAction", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -182,13 +228,10 @@ export default async (request) => {
       });
 
       let extraContext = "";
-
-      // 1. Погода
       if (text.includes("погод") || text.includes("прогноз") || text.includes("мороз") || text.includes("дожд") || text.includes("снег")) {
         extraContext += await getLiveWeather() + "\n\n";
       }
 
-      // 2. Поиск новостей, пробок, перекрытий и курсов в Яндексе
       const needsSearch = ["новост", "пробк", "дтп", "перекрыт", "трасс", "мкад", "ленинградк", "курс", "что нового", "произошло"].some((w) => text.includes(w));
       if (needsSearch) {
         const cleanQuery = rawText.replace(/@\S+/g, "").replace(/^(бугор|бригадир|бригадирыч|мастер|старший|инженер)[,\s]*/i, "").trim();
@@ -198,26 +241,3 @@ export default async (request) => {
         }
       }
 
-      let replyText = await askYandexGPT(rawText, extraContext, apiKey, folderId);
-      if (!replyText) {
-        replyText = "Связь на линии чуть шумит, перефразируй вопрос, коллега!";
-      }
-
-      await fetch(baseUrl + "/sendMessage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: message.chat.id,
-          text: replyText,
-          reply_to_message_id: message.message_id
-        })
-      });
-    }
-  } catch (err) {
-    console.error("Ошибка обработки:", err);
-  }
-
-  return new Response("OK", { status: 200 });
-};
-
-export const config = { path: "/*" };
