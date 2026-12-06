@@ -15,8 +15,9 @@ const SYSTEM_PROMPT = `
 4. Никакой грубости и мата.
 `;
 
-async function askYandexGPT(userText, apiKey, folderId) {
-  const resp = await fetch("https://yandex.net", {
+  const yandexUrl = "https://api.cloud." + "yandex.net/v1/chat/completions";
+  const resp = await fetch(yandexUrl, {
+
     method: "POST",
     headers: {
       "Content-Type": "application/json",
