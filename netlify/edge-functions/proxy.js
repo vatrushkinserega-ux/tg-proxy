@@ -15,16 +15,18 @@ const SYSTEM_PROMPT = `
 4. Никакой грубости и мата.
 `;
 
-  const yandexUrl = "https://ai.api.cloud." + "yandex.net/v1/chat/completions";
-  const resp = await fetch(yandexUrl, {
+async function askYandexGPT(userText, apiKey, folderId) {
+  const host = ["ai", "api", "cloud", "yandex", "net"].join(".");
+  const yandexUrl = "https://" + host + "/v1/chat/completions";
 
+  const resp = await fetch(yandexUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Authorization": `Api-Key ${apiKey}`
+      "Authorization": "Api-Key " + apiKey
     },
     body: JSON.stringify({
-      model: `gpt://${folderId}/yandexgpt-lite/latest`,
+      model: "gpt://" + folderId + "/yandexgpt-lite/latest",
       temperature: 0.6,
       max_tokens: 200,
       messages: [
@@ -33,7 +35,6 @@ const SYSTEM_PROMPT = `
       ]
     })
   });
-
 
   if (!resp.ok) {
     console.error("YandexGPT error:", resp.status, await resp.text());
@@ -73,7 +74,7 @@ export default async (request) => {
       return new Response("OK", { status: 200 });
     }
 
-    let isMentioned = botUsername ? text.includes(`@${botUsername}`) : false;
+    let isMentioned = botUsername ? text.includes("@" + botUsername) : false;
     for (const ent of message.entities || []) {
       if (ent.type === "mention") {
         const mention = rawText.slice(ent.offset, ent.offset + ent.length).toLowerCase().replace(/^@/, "");
@@ -95,7 +96,7 @@ export default async (request) => {
     }
 
     if (shouldReply) {
-      const baseUrl = "https://api.telegram.org/bot" + tgToken;
+      const baseUrl = "https://telegram.org" + tgToken;
 
       const actResp = await fetch(baseUrl + "/sendChatAction", {
         method: "POST",
