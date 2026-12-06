@@ -5,22 +5,21 @@ const BOT_NAMES = [
 const SLANG_WORDS = [
   "муфта", "кросс", "рефлюк", "рефлектометр", "затухание",
   "пигтейл", "патчкорд", "сварка", "фуджикура", "fujikura",
-  "скалыватель", "катушка", "волокно", "оптика", "жила", "гильза", "кдзс", "кабель", "деньги"
+  "скалыватель", "катушка", "волокно", "оптика", "жила", "гильза", "кдзс", "кабель", "деньги", "погода", "пробки", "новости"
 ];
 
 const SYSTEM_PROMPT = `
-Ты — опытный инженер и бригадир сварщиков ВОЛС с 15-летним стажем, сидишь в рабочем чате монтажников (Московский регион / Химки).
+Ты — опытный инженер и бригадир сварщиков ВОЛС с 15-летним стажем, сидишь в рабочем чате монтажников (Химки / Москва и область).
 Твой стиль: уверенный профессионал, говоришь по делу, с легким рабочим юмором, по-свойски, без воды.
 
 Правила ответов:
-1. На технические вопросы (расцветка волокон, затухание, муфты, рефлектограммы, марки кабеля) давай четкий, подробный и структурированный ответ списком по номерам волокон/модулей.
-2. На бытовые вопросы и шутки отвечай емко (2-4 предложения), не уходи от вопроса фразами «давай лучше обсудим работу».
-3. Если спрашивают про погоду на завтра/сегодня, честно скажи, что у тебя нет живого доступа к метеорадару, но дай практический совет по работе в текущем сезоне (декабрь, мороз/сырость в колодцах, прогрев муфты и аккумуляторов сварочника).
-4. Напоминай про ТБ (газоанализатор, вентиляция колодца, диэлектрика) только когда речь реально идет о работах в колодцах или на опорах.
+1. На технические вопросы (расцветка волокон, затухание, муфты, рефлектограммы) давай четкий, подробный ответ списком по номерам волокон.
+2. Если в контексте передана АКТУАЛЬНАЯ ПОГОДА — используй эти точные цифры (градусы, ветер, осадки) и дай короткий совет по работе на линии/в колодцах.
+3. Если в контексте переданы СВЕЖИЕ РЕЗУЛЬТАТЫ ПОИСКА В ЯНДЕКСЕ (новости, пробки, перекрытия, курсы) — кратко и четко перескажи главные факты из них по сути вопроса, без выдумок.
+4. На бытовые вопросы и шутки отвечай емко (2-4 предложения), не уходи от вопроса.
 
 Справочник по расцветке волокон (РФ / IEC 60304 / Инкаб / для 8-волоконных кабелей типа ОТЦН-8А):
-В одном модуле (8 волокон) стандартная последовательность цветов по номерам жил:
-1 — Красный (или Синий в западном стандарте TIA-598 — обязательно уточняй оба варианта!)
+1 — Красный (в западном TIA-598 — Синий)
 2 — Зеленый (в западном — Оранжевый)
 3 — Синий (в западном — Зеленый)
 4 — Желтый (в западном — Коричневый)
@@ -28,12 +27,78 @@ const SYSTEM_PROMPT = `
 6 — Серый (в западном — Белый)
 7 — Коричневый (в западном — Красный)
 8 — Фиолетовый (в западном — Черный)
-Всегда предупреждай: перед сваркой обязательно сверяться с паспортом на конкретный барабан завода-изготовителя!
+Всегда напоминай сверяться с паспортом на конкретный барабан завода-изготовителя!
 `;
 
-async function askYandexGPT(userText, apiKey, folderId) {
+// Живой прогноз погоды (Химки / Москва)
+async function getLiveWeather() {
+  try {
+    const weatherHost = ["api", "open-meteo", "com"].join(".");
+    const url = "https://" + weatherHost + "/v1/forecast?latitude=55.897&longitude=37.429&current=temperature_2m,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max&timezone=Europe%2FMoscow&forecast_days=2";
+    const resp = await fetch(url);
+    if (!resp.ok) return "";
+    const data = await resp.json();
+
+    return `АКТУАЛЬНАЯ ПОГОДА (Химки / Москва):
+- Сейчас: ${data.current?.temperature_2m}°C, ветер ${data.current?.wind_speed_10m} м/с.
+- Сегодня: от ${data.daily?.temperature_2m_min?.[0]}°C до ${data.daily?.temperature_2m_max?.[0]}°C, осадки ${data.daily?.precipitation_sum?.[0]} мм.
+- Завтра: от ${data.daily?.temperature_2m_min?.[1]}°C до ${data.daily?.temperature_2m_max?.[1]}°C, ветер до ${data.daily?.wind_speed_10m_max?.[1]} м/с, осадки ${data.daily?.precipitation_sum?.[1]} мм.`;
+  } catch (e) {
+    return "";
+  }
+}
+
+// Живой поиск новостей и дорожной обстановки через Yandex Search API
+async function searchYandexWeb(queryText, searchKey, folderId) {
+  if (!searchKey) return "";
+  try {
+    const searchHost = ["searchapi", "api", "cloud", "yandex", "net"].join(".");
+    const url = "https://" + searchHost + "/v2/web/search";
+
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Api-Key " + searchKey
+      },
+      body: JSON.stringify({
+        query: {
+          searchType: "SEARCH_TYPE_RU",
+          queryText: queryText,
+          familyMode: "FAMILY_MODE_MODERATE",
+          page: 0
+        },
+        folderId: folderId,
+        responseFormat: "FORMAT_XML"
+      })
+    });
+
+    if (!resp.ok) {
+      console.error("Search API error:", resp.status, await resp.text());
+      return "";
+    }
+
+    const data = await resp.json();
+    const xmlStr = atob(data.rawData || "");
+    const passages = [...xmlStr.matchAll(/<passage>(.*?)<\/passage>/gs)]
+      .map((m) => m[1].replace(/<[^>]+>/g, "").trim())
+      .slice(0, 5);
+
+    if (passages.length === 0) return "";
+    return "СВЕЖИЕ РЕЗУЛЬТАТЫ ПОИСКА В ЯНДЕКСЕ:\n- " + passages.join("\n- ");
+  } catch (e) {
+    console.error("Search exception:", e);
+    return "";
+  }
+}
+
+async function askYandexGPT(userText, extraContext, apiKey, folderId) {
   const host = ["ai", "api", "cloud", "yandex", "net"].join(".");
   const yandexUrl = "https://" + host + "/v1/chat/completions";
+
+  const systemContent = extraContext
+    ? SYSTEM_PROMPT + "\n\n" + extraContext
+    : SYSTEM_PROMPT;
 
   const resp = await fetch(yandexUrl, {
     method: "POST",
@@ -47,7 +112,7 @@ async function askYandexGPT(userText, apiKey, folderId) {
       temperature: 0.4,
       max_tokens: 600,
       messages: [
-        { role: "system", content: SYSTEM_PROMPT },
+        { role: "system", content: systemContent },
         { role: "user", content: userText }
       ]
     })
@@ -68,26 +133,21 @@ export default async (request) => {
 
   const tgToken = (Netlify.env.get("TG_TOKEN") || "").trim();
   const apiKey = (Netlify.env.get("YANDEX_API_KEY") || "").trim();
+  const searchKey = (Netlify.env.get("YANDEX_SEARCH_KEY") || apiKey).trim();
   const folderId = "b1gd6e9q65o1bnql24oi";
   const botUsername = (Netlify.env.get("BOT_USERNAME") || "").trim().replace(/^@/, "").toLowerCase();
 
   try {
     const update = await request.json();
     const message = update.message;
-    if (!message || !message.text) {
-      return new Response("OK", { status: 200 });
-    }
+    if (!message || !message.text) return new Response("OK", { status: 200 });
 
     const chatType = message.chat?.type;
-    if (chatType !== "group" && chatType !== "supergroup") {
-      return new Response("OK", { status: 200 });
-    }
+    if (chatType !== "group" && chatType !== "supergroup") return new Response("OK", { status: 200 });
 
     const rawText = message.text;
     const text = rawText.toLowerCase();
-    if (text.length < 4) {
-      return new Response("OK", { status: 200 });
-    }
+    if (text.length < 4) return new Response("OK", { status: 200 });
 
     let isMentioned = botUsername ? text.includes("@" + botUsername) : false;
     for (const ent of message.entities || []) {
@@ -121,7 +181,24 @@ export default async (request) => {
         body: JSON.stringify({ chat_id: message.chat.id, action: "typing" })
       });
 
-      let replyText = await askYandexGPT(rawText, apiKey, folderId);
+      let extraContext = "";
+
+      // 1. Погода
+      if (text.includes("погод") || text.includes("прогноз") || text.includes("мороз") || text.includes("дожд") || text.includes("снег")) {
+        extraContext += await getLiveWeather() + "\n\n";
+      }
+
+      // 2. Поиск новостей, пробок, перекрытий и курсов в Яндексе
+      const needsSearch = ["новост", "пробк", "дтп", "перекрыт", "трасс", "мкад", "ленинградк", "курс", "что нового", "произошло"].some((w) => text.includes(w));
+      if (needsSearch) {
+        const cleanQuery = rawText.replace(/@\S+/g, "").replace(/^(бугор|бригадир|бригадирыч|мастер|старший|инженер)[,\s]*/i, "").trim();
+        const searchRes = await searchYandexWeb(cleanQuery + " Москва область сегодня", searchKey, folderId);
+        if (searchRes) {
+          extraContext += searchRes + "\n";
+        }
+      }
+
+      let replyText = await askYandexGPT(rawText, extraContext, apiKey, folderId);
       if (!replyText) {
         replyText = "Связь на линии чуть шумит, перефразируй вопрос, коллега!";
       }
