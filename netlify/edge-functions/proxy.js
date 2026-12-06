@@ -159,21 +159,38 @@ export default async (request) => {
       const hasBdayWord = ["др", "рожден", "запиши", "запомни"].some((w) => text.includes(w));
       const dateMatch = text.match(/(\d{1,2})[./-](\d{1,2})/);
 
-      if (hasBdayWord && dateMatch) {
+      // 1. Добавление или обновление ДР (своего или другого участника через @username / имя)
+      if (hasBdayWord && dateMatch && !text.includes("удали")) {
         const dd = dateMatch[1].padStart(2, "0");
         const mm = dateMatch[2].padStart(2, "0");
         const dateKey = `${dd}.${mm}`;
 
-        const firstName = message.from.first_name || "Коллега";
-        const tag = message.from.username ? `@${message.from.username}` : firstName;
-        const newLine = `• ${dateKey} — ${firstName} (${tag})`;
+        let targetName = message.from.first_name || "Коллега";
+        let targetTag = message.from.username ? `@${message.from.username}` : targetName;
+
+        const allMentions = [...rawText.matchAll(/@([a-zA-Z0-9_]{3,})/g)]
+          .map((m) => m[1])
+          .filter((u) => u.toLowerCase() !== botUsername);
+
+        if (allMentions.length > 0) {
+          targetTag = `@${allMentions[0]}`;
+          targetName = targetTag;
+        } else {
+          const nameMatch = rawText.match(/(?:др|рождения)\s+([А-ЯЁA-Z][а-яёa-zA-Z0-9_-]{1,20})\s+\d{1,2}[./-]\d{1,2}/i);
+          if (nameMatch && !["мой", "мое", "моё", "сегодня", "завтра"].includes(nameMatch[1].toLowerCase())) {
+            targetName = nameMatch[1];
+            targetTag = nameMatch[1];
+          }
+        }
+
+        const newLine = `• ${dateKey} — ${targetName === targetTag ? targetTag : `${targetName} (${targetTag})`}`;
 
         const chatResp = await fetch(baseUrl + "/getChat?chat_id=" + message.chat.id);
         const chatData = await chatResp.json();
         const pinned = chatData.result?.pinned_message;
 
         if (pinned && pinned.text && pinned.text.startsWith("📅 Журнал ДР бригады:")) {
-          const lines = pinned.text.split("\n").filter((l) => !l.includes(`(${tag})`));
+          const lines = pinned.text.split("\n").filter((l) => !l.includes(targetTag));
           lines.push(newLine);
           const updatedText = lines.join("\n");
 
@@ -192,7 +209,7 @@ export default async (request) => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               chat_id: message.chat.id,
-              text: `Обновил запись в закреплённом журнале: ${firstName} (${tag}) — ${dateKey}!`,
+              text: `Записал в закреплённый журнал: ${targetTag} — ${dateKey}!`,
               reply_to_message_id: message.message_id
             })
           });
@@ -222,6 +239,43 @@ export default async (request) => {
         return new Response("OK", { status: 200 });
       }
 
+      // 2. Удаление записи из журнала: "Бугор, удали др @username"
+      if (text.includes("удали") && text.includes("др")) {
+        const targetMatch = rawText.match(/@([a-zA-Z0-9_]{3,})/) || rawText.match(/др\s+([А-ЯЁA-Z][а-яёa-zA-Z0-9_-]{1,20})/i);
+        const target = targetMatch ? (targetMatch[0].startsWith("@") ? targetMatch[0] : targetMatch[1]) : "";
+
+        if (target) {
+          const chatResp = await fetch(baseUrl + "/getChat?chat_id=" + message.chat.id);
+          const chatData = await chatResp.json();
+          const pinned = chatData.result?.pinned_message;
+
+          if (pinned && pinned.text && pinned.text.startsWith("📅 Журнал ДР бригады:")) {
+            const lines = pinned.text.split("\n").filter((l) => !l.toLowerCase().includes(target.toLowerCase()));
+            await fetch(baseUrl + "/editMessageText", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                chat_id: message.chat.id,
+                message_id: pinned.message_id,
+                text: lines.join("\n")
+              })
+            });
+
+            await fetch(baseUrl + "/sendMessage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                chat_id: message.chat.id,
+                text: `Убрал ${target} из журнала бригады.`,
+                reply_to_message_id: message.message_id
+              })
+            });
+          }
+        }
+        return new Response("OK", { status: 200 });
+      }
+
+      // 3. Просмотр списка ДР из закреплённого журнала
       const asksBirthdays = [
         "список др", "дни рождения", "дней рождения", "какие даты",
         "у кого др", "журнал", "кого записал", "даты рождения"
