@@ -159,9 +159,8 @@ export default async (request) => {
       const hasBdayWord = ["др", "рожден", "запиши", "запомни", "добавь"].some((w) => text.includes(w));
       const dateMatch = text.match(/(\d{1,2})[./-](\d{1,2})/);
 
-      // 0. Полная очистка журнала: "Бугор, сотри все др" / "очисти журнал"
-      const wantsClearAll = ["сотри", "очисти", "удали все"].some((w) => text.includes(w)) && ["др", "журнал", "даты"].some((w) => text.includes(w));
-      if (wantsClearAll) {
+      // 0. Очистка всего журнала: "Бугор, сотри все др"
+      if ((text.includes("сотри") || text.includes("очисти")) && text.includes("др")) {
         const chatResp = await fetch(baseUrl + "/getChat?chat_id=" + message.chat.id);
         const chatData = await chatResp.json();
         const pinned = chatData.result?.pinned_message;
@@ -173,7 +172,7 @@ export default async (request) => {
             body: JSON.stringify({
               chat_id: message.chat.id,
               message_id: pinned.message_id,
-              text: "📅 Журнал ДР бригады:\n(пока пусто)"
+              text: "📅 Журнал ДР бригады:"
             })
           });
         }
@@ -189,7 +188,7 @@ export default async (request) => {
         return new Response("OK", { status: 200 });
       }
 
-      // 1. Добавление или обновление ДР (своего или другого участника через @username / text_mention / имя)
+      // 1. Добавление или обновление ДР (своего или другого участника)
       if (hasBdayWord && dateMatch && !text.includes("удали")) {
         const dd = dateMatch[1].padStart(2, "0");
         const mm = dateMatch[2].padStart(2, "0");
@@ -199,60 +198,59 @@ export default async (request) => {
         let targetTag = message.from.username ? `@${message.from.username}` : targetName;
         let isOtherPerson = false;
 
-        // Проверяем встроенные сущности Telegram (упоминания пользователей из списка)
+        // Проверяем упоминания (entities) в сообщении Telegram (включая пользователей без @username)
         for (const ent of message.entities || []) {
-          if (ent.type === "text_mention" && ent.user) {
-            targetName = ent.user.first_name || "Коллега";
+          if (ent.type === "mention") {
+            const mText = rawText.slice(ent.offset, ent.offset + ent.length).trim();
+            if (!botUsername || mText.toLowerCase() !== "@" + botUsername) {
+              targetTag = mText;
+              targetName = mText;
+              isOtherPerson = true;
+              break;
+            }
+          } else if (ent.type === "text_mention" && ent.user) {
+            targetName = ent.user.first_name || rawText.slice(ent.offset, ent.offset + ent.length).trim();
             targetTag = ent.user.username ? `@${ent.user.username}` : targetName;
             isOtherPerson = true;
             break;
           }
-          if (ent.type === "mention") {
-            const mStr = rawText.slice(ent.offset, ent.offset + ent.length);
-            if (mStr.replace(/^@/, "").toLowerCase() !== botUsername) {
-              targetTag = mStr;
-              targetName = mStr;
-              isOtherPerson = true;
-              break;
-            }
-          }
         }
 
-        // Проверяем @ с пробелом или без в тексте: "др @ ivanov 12.12" или "др @ivanov 12.12"
+        // Проверяем упоминания с пробелом после @: "@ ivanov"
         if (!isOtherPerson) {
-          const atMatches = [...rawText.matchAll(/@\s*([a-zA-Z0-9_]{3,})/g)]
+          const spaceMentions = [...rawText.matchAll(/@\s*([a-zA-Z0-9_]{3,})/g)]
             .map((m) => m[1])
-            .filter((u) => u.toLowerCase() !== botUsername);
-          if (atMatches.length > 0) {
-            targetTag = `@${atMatches[0]}`;
+            .filter((u) => !botUsername || u.toLowerCase() !== botUsername);
+          if (spaceMentions.length > 0) {
+            targetTag = `@${spaceMentions[0]}`;
             targetName = targetTag;
             isOtherPerson = true;
           }
         }
 
-        // Проверяем просто имя между ключевым словом и датой: "добавь др Алексея 12.12" или "др Иван Петров 12.12"
+        // Проверяем текстовое имя между словом "др"/"рождения" и датой: "Бугор, добавь др Алексея 13.12"
         if (!isOtherPerson) {
-          const afterKeyword = rawText.replace(/^.*?(?:др|рождения)\s+/i, "");
-          const beforeDate = afterKeyword.split(/\d{1,2}[./-]\d{1,2}/)[0].trim();
-          const cleanedName = beforeDate.replace(/[,.:;!?-]+$/g, "").trim();
-          const stopWords = ["мой", "мое", "моё", "свой", "сегодня", "завтра", "на", "в", "у", "меня"];
-          if (cleanedName.length >= 2 && cleanedName.length <= 35 && !stopWords.includes(cleanedName.toLowerCase())) {
-            targetName = cleanedName;
-            targetTag = cleanedName;
-            isOtherPerson = true;
+          const betweenMatch = rawText.match(/(?:др|рождения)\s+(.+?)\s+\d{1,2}[./-]\d{1,2}/i);
+          if (betweenMatch) {
+            const candidate = betweenMatch[1].replace(/^@\s*/, "").trim();
+            const ignoreWords = ["мой", "мое", "моё", "себя", "мне", "сегодня", "завтра", "на", "в"];
+            if (candidate.length >= 2 && !ignoreWords.includes(candidate.toLowerCase())) {
+              targetName = candidate;
+              targetTag = candidate;
+              isOtherPerson = true;
+            }
           }
         }
 
-        const newLine = `• ${dateKey} — ${targetName === targetTag ? targetTag : `${targetName} (${targetTag})`}`;
+        const displayTarget = targetName === targetTag ? targetTag : `${targetName} (${targetTag})`;
+        const newLine = `• ${dateKey} — ${displayTarget}`;
 
         const chatResp = await fetch(baseUrl + "/getChat?chat_id=" + message.chat.id);
         const chatData = await chatResp.json();
         const pinned = chatData.result?.pinned_message;
 
         if (pinned && pinned.text && pinned.text.startsWith("📅 Журнал ДР бригады:")) {
-          const lines = pinned.text
-            .split("\n")
-            .filter((l) => l !== "(пока пусто)" && !l.toLowerCase().includes(targetTag.toLowerCase()));
+          const lines = pinned.text.split("\n").filter((l) => !l.toLowerCase().includes(targetTag.toLowerCase()));
           lines.push(newLine);
           const updatedText = lines.join("\n");
 
@@ -271,7 +269,7 @@ export default async (request) => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               chat_id: message.chat.id,
-              text: `Записал в закреплённый журнал: ${targetName === targetTag ? targetTag : `${targetName} (${targetTag})`} — ${dateKey}!`,
+              text: `Записал в закреплённый журнал: ${displayTarget} — ${dateKey}!`,
               reply_to_message_id: message.message_id
             })
           });
@@ -301,10 +299,10 @@ export default async (request) => {
         return new Response("OK", { status: 200 });
       }
 
-      // 2. Удаление одной записи из журнала: "Бугор, удали др @username" или "Бугор, удали др Алексея"
+      // 2. Удаление записи из журнала: "Бугор, удали др @username" или "Бугор, удали др Алексея"
       if (text.includes("удали") && text.includes("др")) {
-        const afterKeyword = rawText.replace(/^.*?др\s+/i, "").replace(/[,.:;!?-]+$/g, "").trim();
-        const target = afterKeyword.replace(/^@\s+/, "@");
+        const afterDr = rawText.match(/др\s+(.+)$/i);
+        const target = afterDr ? afterDr[1].replace(/^@\s*/, "").trim() : "";
 
         if (target) {
           const chatResp = await fetch(baseUrl + "/getChat?chat_id=" + message.chat.id);
@@ -313,7 +311,6 @@ export default async (request) => {
 
           if (pinned && pinned.text && pinned.text.startsWith("📅 Журнал ДР бригады:")) {
             const lines = pinned.text.split("\n").filter((l) => !l.toLowerCase().includes(target.toLowerCase()));
-            if (lines.length === 1) lines.push("(пока пусто)");
             await fetch(baseUrl + "/editMessageText", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
