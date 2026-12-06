@@ -1,7 +1,7 @@
 const SLANG_WORDS = [
   "муфта", "кросс", "рефлюк", "рефлектометр", "затухание",
   "пигтейл", "патчкорд", "сварка", "фуджикура", "fujikura",
-  "скалыватель", "катушка", "волокно", "оптика", "жила", "гильза", "кдзс"
+  "скалыватель", "катушка", "волокно", "оптика", "жила", "гильза", "кдзс", "кабель", "деньги"
 ];
 
 const SYSTEM_PROMPT = `
@@ -34,7 +34,10 @@ async function askYandexGPT(userText, apiKey, folderId) {
     })
   });
 
-  if (!resp.ok) return "";
+  if (!resp.ok) {
+    console.error("YandexGPT error:", resp.status, await resp.text());
+    return "";
+  }
   const data = await resp.json();
   return data?.choices?.[0]?.message?.content || "";
 }
@@ -44,10 +47,10 @@ export default async (request) => {
     return new Response("Bot is running", { status: 200 });
   }
 
-  const tgToken = Deno.env.get("TG_TOKEN") || "";
-  const apiKey = Deno.env.get("YANDEX_API_KEY") || "";
-  const folderId = Deno.env.get("YANDEX_FOLDER_ID") || "";
-  const botUsername = (Deno.env.get("BOT_USERNAME") || "").replace(/^@/, "").toLowerCase();
+  const tgToken = (Netlify.env.get("TG_TOKEN") || "").trim();
+  const apiKey = (Netlify.env.get("YANDEX_API_KEY") || "").trim();
+  const folderId = (Netlify.env.get("YANDEX_FOLDER_ID") || "").trim();
+  const botUsername = (Netlify.env.get("BOT_USERNAME") || "").trim().replace(/^@/, "").toLowerCase();
 
   try {
     const update = await request.json();
