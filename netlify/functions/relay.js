@@ -51,10 +51,15 @@ exports.handler = async function (event) {
   if (r === 'ADD50') msgText = `✅ Выдано 50 мин.\nНовый остаток: ${m} мин. (интернет включен)`;
   if (r === 'BLOCK') msgText = `⛔ Интернет для телевизора заблокирован вручную.`;
 
-  const target = base + '/sendMessage?chat_id=' + q.c +
-    '&text=' + encodeURIComponent(msgText) +
-    '&reply_markup=' + encodeURIComponent(JSON.stringify(keyboard));
-  const resp = await fetch(target);
+  const resp = await fetch(base + '/sendMessage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: Number(q.c),
+      text: msgText,
+      reply_markup: keyboard
+    })
+  });
   const body = await resp.text();
   return { statusCode: resp.status, body };
 };
