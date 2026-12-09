@@ -406,4 +406,5 @@ export default async (request) => {
   return new Response("OK", { status: 200 });
 };
 
-export const config = { path: "/*" };
+export const config = { path: "/*", excludedPath: "/.netlify/functions/*" };
+
